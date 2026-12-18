@@ -1,0 +1,7 @@
+dist/
+.build/
+.swiftpm/
+.DS_Store
+
+# 本机笔记、设计稿和备份，不公开
+_笔记/

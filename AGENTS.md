@@ -1,0 +1,31 @@
+# Voice Muse
+
+macOS 菜单栏小工具：定住屏幕 → 画编号标记 + 语音 → 按时间配对 → 截图和文字贴进 AI 对话框。
+应用显示名 `Voice Muse`，仓库名 `voice-muse`（本机目录仍是 `voice-mark`）。
+
+## 命令
+
+- 构建：`scripts/build.sh` → `dist/Voice Muse.app`
+- 测试：`scripts/test.sh`
+- 免权限端到端：`.build/debug/VoiceMuse --process <png> <audio> <outdir> [kind:x1,y1,x2,y2,start,end ...]`
+  （`VOICEMUSE_TYPED` 模拟输入法打出的文字）
+- 启动但不弹授权框：加 `--no-prompts`
+
+不要直接跑 `swift build/test`：本机 Command Line Tools 带一个过期的
+`PackageDescription.private.swiftinterface`，`scripts/env.sh` 绕过它。
+
+## 结构
+
+- `Sources/VoiceMuseCore/` 纯逻辑（停顿检测、对时、配对、画标记、剪贴板），有测试
+- `Sources/VoiceMuse/` 应用（热键、覆盖层、录音、转写、粘贴）；热键常量在 `Config.swift`
+
+## 约定
+
+- 零第三方依赖
+- 文字以系统里装的输入法（如豆包）打出的为准；本机 SpeechAnalyzer 只对时间，没打字时才顶上
+- 自动粘贴只进 AI 应用、终端和常用聊天软件（`ChatApps.swift`），其余靠用户点悬浮卡；\n  聊天软件只在从它里面开始标记时自动粘贴
+- 标记时用 event tap 吞掉鼠标点击，避免打断输入法语音
+- 只做：标记（框/箭头/画笔）、语音、按时间配对。不做录屏、长截图、多颜色、回看编辑
+- 设置都在菜单栏图标弹出的面板里（`Panel.swift`），默认黑白，不另开设置窗口；\n  选了应用可换角色场景（`Stage.swift`），立绘放 `~/.voicemuse/characters/<id>.png`，不进仓库
+- 语音用使用者自己的语音软件（输入法，或靠 ⌘V 上字的软件）
+- 不抄、不改 `/Applications/屏幕批注.app`
