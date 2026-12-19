@@ -19,7 +19,7 @@ annotated screenshot plus the matching words into your AI chat. The interface is
 需要 macOS 26 和 Xcode Command Line Tools（`xcode-select --install`）。
 
 ```sh
-git clone <this repo> voice-muse && cd voice-muse
+git clone https://github.com/zhenq-zq/voice-muse.git && cd voice-muse
 scripts/build.sh
 open "dist/Voice Muse.app"
 ```
@@ -33,6 +33,7 @@ open "dist/Voice Muse.app"
 2. 单击 **右⌘**（备用 **⌃⌥A**）：屏幕定住
 3. 用你自己的语音软件说话（如豆包点一下 **Option**），边说边标（标记不会打断语音）：
    **F1** 框、**F2** 箭头、**F3** 画笔；框模式下 **⇧ + 拖** = 箭头。单击不出标记。
+   也可以把指针停在工具条图标上直接换，不用点
    顶部胶囊和工具条可以拖走，双击归位
 4. 再单击右⌘：贴进最近用过的 AI 对话框（不会替你发送）。**Esc** 取消
 
@@ -62,6 +63,7 @@ Voice Muse 再重新添加。在“钥匙串访问”里建一个自签名的代
 `orca` `claude` `gpt` `gemini` `deepseek` `kimi` `doubao` `qwen`
 
 然后在面板“自动粘贴应用”里选中对应的应用，或保持“跟随当前应用”。
+悬浮卡上的小人读 `characters/<名字>-q/` 里的 `1.png`、`2.png`、`3.png`（待机、笑、欢呼）。
 各应用名称与商标归其所有者，本项目与它们没有关联。
 
 ## 隐私

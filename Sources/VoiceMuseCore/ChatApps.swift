@@ -19,6 +19,7 @@ public enum ChatApps {
         ("Kimi", ["com.moonshot.kimichat"]),
         ("微信", ["com.tencent.xinWeChat"]),
         ("飞书", ["com.electron.lark", "com.larksuite.larkApp"]),
+        ("钉钉", ["com.alibaba.DingTalkMac"]),
         ("Slack", ["com.tinyspeck.slackmacgap"]),
         ("iMessage", ["com.apple.MobileSMS"]),
     ]

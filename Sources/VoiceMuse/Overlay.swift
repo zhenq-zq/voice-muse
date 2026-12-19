@@ -8,6 +8,7 @@ final class OverlayPanel: NSPanel {
     let dictation = DictationCard()
     let tools = ToolPicker()
     private var capsuleWatch: Timer?
+    private var hovered: MarkKind?
 
     init(screen: NSScreen, screenshot: CGImage, destination: String?,
          now: @escaping (TimeInterval) -> Double) {
@@ -31,7 +32,7 @@ final class OverlayPanel: NSPanel {
                                            y: screen.frame.maxY - visible.maxY + 5))
         canvas.addSubview(dictation)
         // Just right of where the capsule grows to, level with it.
-        let beside = visible.midX - screen.frame.minX + DictationCard.open.width / 2 + 10
+        let beside = visible.midX - screen.frame.minX + DictationCard.open.width / 2 + 28
         tools.setFrameOrigin(CGPoint(x: min(beside, visible.maxX - screen.frame.minX - tools.frame.width - 8),
                                      y: screen.frame.maxY - visible.maxY + 5))
         tools.onChange = { [weak canvas] in canvas?.tool = $0 }
@@ -44,6 +45,13 @@ final class OverlayPanel: NSPanel {
             let offset = Settings.offset(of: names[ObjectIdentifier(control)]!)
             let origin = home[ObjectIdentifier(control)]!
             canvas.move(control, to: CGPoint(x: origin.x + offset.width, y: origin.y + offset.height))
+        }
+        // The capsule opens wide while you talk; the icons stay clear of it wherever either was left.
+        let open = dictation.openFrame
+        if tools.frame.intersects(open.insetBy(dx: -16, dy: 0)) {
+            let right = open.maxX + 28
+            let x = right + tools.frame.width <= canvas.bounds.width ? right : open.minX - 28 - tools.frame.width
+            canvas.move(tools, to: CGPoint(x: x, y: tools.frame.minY))
         }
         canvas.onClick = { [weak tools] view, point in
             if view === tools { _ = tools?.pick(at: point) }
@@ -79,8 +87,21 @@ final class OverlayPanel: NSPanel {
         makeKeyAndOrderFront(nil)
         makeFirstResponder(dictation.textView)
         capsuleWatch = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.revealInputCapsule() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.revealInputCapsule()
+                let mouse = NSEvent.mouseLocation
+                self.hover(at: CGPoint(x: mouse.x - self.frame.minX, y: self.frame.maxY - mouse.y))
+            }
         }
+    }
+
+    /// Selects the icon the pointer has rested on for two looks in a row, never mid-stroke.
+    /// `p` is in the canvas's coordinates.
+    func hover(at p: CGPoint) {
+        let kind = canvas.isBusy ? nil : tools.kind(at: p)
+        if let kind, kind == hovered, kind != canvas.tool { tools.select(kind) }
+        hovered = kind
     }
 
     override func orderOut(_ sender: Any?) {
@@ -153,6 +174,11 @@ final class DictationCard: NSView, NSTextViewDelegate {
     func place(topCenter: CGPoint) {
         self.topCenter = topCenter
         frame = targetFrame
+    }
+
+    /// Where it will be once it has grown around the words.
+    var openFrame: CGRect {
+        CGRect(origin: CGPoint(x: topCenter.x - Self.open.width / 2, y: topCenter.y), size: Self.open)
     }
 
     /// Moved by hand: it keeps growing from wherever it was left.
@@ -332,6 +358,9 @@ final class OverlayView: NSView {
         draft = nil
         needsDisplay = true
     }
+
+    /// A stroke or a drag of a control is under way.
+    var isBusy: Bool { draft != nil || held != nil }
 
     /// A drag still in progress when the session ends counts too.
     var allMarks: [Mark] { marks + (draft.map { $0.isDeliberate ? [$0] : [] } ?? []) }

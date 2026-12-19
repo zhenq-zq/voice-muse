@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeys: HotKeys!
     private var tapMonitor: TapMonitor!
+    private var keyTap: KeyTap?
     private var trustTimer: Timer?
 
     private var recorder: Recorder?
@@ -76,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             self?.follow(app)
             self?.remember(app)
+            ResultCard.wear(self?.scene)
         }
         // Before any app switch: the frontmost chat window, else the one remembered.
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
@@ -95,6 +97,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let name = ChatApps.groups.first(where: { $0.ids.contains(id) })?.name ?? Settings.addedApps[id]
         else { return }
         currentApp = name
+    }
+
+    /// The character for the app in front: none where that app has none,
+    /// else the one picked by hand or the app's own.
+    private var scene: Stage? {
+        guard currentApp.flatMap(Stage.init(app:)) != nil else { return nil }
+        return (Settings.stageApp ?? currentApp).flatMap(Stage.init(app:))
     }
 
     private func remember(_ app: NSRunningApplication?) {
@@ -127,7 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.open(below: button)
     }
 
-    private func refreshPanel() {
+    /// `preview` shows a character just picked, even from an app that has none.
+    private func refreshPanel(preview: Stage? = nil) {
         let model = panel.model
         model.result = lastResult()
         model.autoPaste = Settings.autoPaste
@@ -139,8 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.missingPermissions = permissions().filter { !$0.granted }.count
         // The scene is built with the panel, so it only changes between openings.
         if !panel.isOpen {
-            let scene = (Settings.stageApp ?? currentApp).flatMap(Stage.init(app:))
-            model.stage = scene?.isAvailable == true ? scene : nil
+            let wanted = preview ?? scene
+            model.stage = wanted?.isAvailable == true ? wanted : nil
             model.pinned = Settings.stageApp != nil
         }
     }
@@ -295,8 +305,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Settings.stageApp = name
         // Drop it again, so the new scene arrives with the animation.
         panel.close()
-        refreshPanel()
+        refreshPanel(preview: name.flatMap(Stage.init(app:)))
         if let button = statusItem.button { panel.open(below: button) }
+        // The card changes with the pick, to the same character as the panel.
+        ResultCard.wear(name.map { Stage(app: $0) } ?? scene)
     }
 
     private func addApp() {
@@ -377,6 +389,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.present()
             overlay = panel
             state = .marking
+            // Also catches the tap that voice software keeps to itself.
+            keyTap = KeyTap { [weak self] in
+                if self?.state == .marking { self?.toggle() }
+            }
             mouseTap = MouseTap { [weak panel] type, event in
                 guard let panel else { return false }
                 return Self.route(type, event, to: panel.canvas, on: screen)
@@ -437,6 +453,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for id: UInt32 in 2...5 { hotKeys.unregister(id: id) }
         mouseTap?.stop()
         mouseTap = nil
+        keyTap?.stop()
+        keyTap = nil
         recorder?.stop()
         recorder = nil
         overlay?.orderOut(nil)
@@ -458,8 +476,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setIcon(.processing)
         let stopRequested = ProcessInfo.processInfo.systemUptime
         // Let a dictation input method finish typing (at most 2 s).
-        if !overlay.dictation.textView.string.isEmpty || overlay.dictation.textView.hasMarkedText() {
-            for _ in 0..<20 where !overlay.dictation.isSettled {
+        // Some only type once their key press has ended them, so wait for words if ⌥ was used.
+        let spoke = keyTap?.sawOption == true
+        let text = overlay.dictation.textView
+        if spoke || !text.string.isEmpty || text.hasMarkedText() {
+            for _ in 0..<20 where !overlay.dictation.isSettled || (spoke && text.string.isEmpty) {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
@@ -530,7 +551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             Clipboard.write(png: output.png, text: output.text)
         }
-        ResultCard.show(output, on: screen) { [weak self] in
+        ResultCard.show(output, on: screen, stage: scene, pasted: pasted) { [weak self] in
             Task { @MainActor in
                 guard let self, let front = NSWorkspace.shared.frontmostApplication else { return }
                 guard AXIsProcessTrusted() else {

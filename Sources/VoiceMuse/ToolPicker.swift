@@ -2,6 +2,7 @@ import AppKit
 import VoiceMuseCore
 
 /// Three translucent icons for the mark kinds: box, arrow, pen (F1, F2, F3).
+/// Resting the pointer on one selects it: some voice software stops listening on a click or a key.
 /// Like the capsule it takes no clicks itself; the canvas handles them.
 final class ToolPicker: NSView {
     static let kinds: [(kind: MarkKind, symbol: String)] = [
@@ -81,11 +82,17 @@ final class ToolPicker: NSView {
         onChange(kind)
     }
 
-    /// `p` is in the parent's coordinates. True when the click landed on the picker.
-    func pick(at p: CGPoint) -> Bool {
-        guard frame.contains(p) else { return false }
+    /// The icon under `p`, in the parent's coordinates.
+    func kind(at p: CGPoint) -> MarkKind? {
+        guard frame.contains(p) else { return nil }
         let i = Int((p.x - frame.minX - 4) / Self.cell)
-        select(Self.kinds[min(max(i, 0), Self.kinds.count - 1)].kind)
+        return Self.kinds[min(max(i, 0), Self.kinds.count - 1)].kind
+    }
+
+    /// True when the click landed on the picker.
+    func pick(at p: CGPoint) -> Bool {
+        guard let kind = kind(at: p) else { return false }
+        select(kind)
         return true
     }
 

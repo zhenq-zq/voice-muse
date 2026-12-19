@@ -241,7 +241,7 @@ private func say(_ text: String, at: Double, step: Double = 0.2) -> [Token] {
         // Added by hand, it is still never the fallback.
         let byHand = ChatApps.bundleIDs.union(["com.tencent.qq"])
         #expect(ChatApps.target(origin: nil, recent: "com.tencent.qq", allowed: byHand) == nil)
-        #expect(ChatApps.groups.count == 15)
+        #expect(ChatApps.groups.count == 16)
     }
 }
 
