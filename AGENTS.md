@@ -14,6 +14,15 @@ macOS 菜单栏小工具：定住屏幕 → 画编号标记 + 语音 → 按时�
 不要直接跑 `swift build/test`：本机 Command Line Tools 带一个过期的
 `PackageDescription.private.swiftinterface`，`scripts/env.sh` 绕过它。
 
+## 版本与发版
+
+- 版本号 `MAJOR.MINOR.PATCH`，标签 `vMAJOR.MINOR.PATCH`：每次发版递增 PATCH，阶段性大功能递增
+  MINOR（PATCH 归零）
+- 发版时一起改：`scripts/Info.plist`（版本号，`CFBundleVersion` 加 1）、`CHANGELOG.md`、`README.md`
+- 打带注释的标签，在 GitHub 建 Release 写更新说明：当前版标 Latest，测试版标 Pre-release；
+  不附二进制。更新说明里没经真机验证的内容不写成已验证
+- 已发布的标签和历史不移动、不删除、不强推
+
 ## 结构
 
 - `Sources/VoiceMuseCore/` 纯逻辑（停顿检测、对时、配对、画标记、剪贴板），有测试

@@ -94,6 +94,15 @@ scripts/build.sh   # 构建
 scripts/test.sh    # 测试
 ```
 
+## 版本
+
+当前版本 **1.1.0**。更新内容见 [CHANGELOG.md](CHANGELOG.md) 与
+[Releases](https://github.com/zhenq-zq/voice-muse/releases)。
+
+版本号为 `主版本.次版本.修订号`，标签带 `v` 前缀：小更新递增修订号（1.1.1），
+阶段性大功能递增次版本号（1.2.0）。每个版本发一个 GitHub Release，当前版标 Latest，
+测试版标 Pre-release。`v0.1.1`、`v0.2.0` 是早期标签，保留不动。
+
 ## 许可证
 
 [MIT](LICENSE)
