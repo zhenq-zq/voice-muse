@@ -39,6 +39,7 @@ public enum Align {
         }
 
         let keys = chars.map { $0.isLetter || $0.isNumber ? $0.lowercased() : "" }
+        if stoppedPartWay(keys.filter { !$0.isEmpty }, heard: heard.map(\.key)) { return local }
         let matches = commonSubsequence(keys, heard.map(\.key))
         guard !matches.isEmpty else {
             return timedByInsertion(chars, offset: leading, insertions: insertions)
@@ -48,6 +49,13 @@ public enum Align {
         for (i, j) in matches { times[i] = Interval(heard[j].start, heard[j].end) }
         fillGaps(&times, chars: chars)
         return zip(chars, times).map { Token(String($0), $1!.start, $1!.end) }
+    }
+
+    /// An input method that gave up: it typed only how the speech began, and much more followed.
+    private static func stoppedPartWay(_ typed: [String], heard: [String]) -> Bool {
+        guard typed.count * 2 < heard.count, heard.count - typed.count >= 10 else { return false }
+        let beginning = Array(heard.prefix(typed.count * 2))
+        return commonSubsequence(typed, beginning).count * 3 >= typed.count * 2
     }
 
     /// Unmatched characters hug the matched neighbor on their side of the last

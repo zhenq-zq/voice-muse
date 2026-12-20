@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let promptForPermissions: Bool
     private var state = State.idle
+    private var reports = PressReports()
+    private var pressedWhileStarting = false
     private var statusItem: NSStatusItem!
     private var hotKeys: HotKeys!
     private var tapMonitor: TapMonitor!
@@ -31,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var recorder: Recorder?
     private var overlay: OverlayPanel?
     private var screenshot: CGImage?
+    private var windows: [WindowInfo] = []
     private var folder: URL?
     private var originApp: NSRunningApplication?
     private var targetApp: NSRunningApplication?
@@ -58,8 +61,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ok = hotKeys.register(id: 1, keyCode: Config.chordKeyCode, modifiers: Config.chordModifiers) {
             [weak self] in self?.toggle()
         }
-        if !ok { Toast.show("\(Config.chordName) 已被其他软件占用", seconds: 4) }
-        tapMonitor = TapMonitor { [weak self] in self?.toggle() }
+        if !ok { Toast.show("快捷键 \(Config.chordName) 已被占用", seconds: 4) }
+        tapMonitor = TapMonitor { [weak self] in self?.tapped(by: .monitor) }
         trackChatApps()
 
         if promptForPermissions {
@@ -181,12 +184,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.copyImage = { [weak self] in
             Clipboard.write(png: self?.panel.model.result?.png, text: nil)
             self?.panel.close()
-            Toast.show("已复制图片")
+            Toast.show("图片已复制")
         }
         model.copyText = { [weak self] in
             Clipboard.write(png: nil, text: self?.panel.model.result?.text)
             self?.panel.close()
-            Toast.show("已复制文本")
+            Toast.show("文本已复制")
         }
         model.toggleAutoPaste = { [weak self] in
             Settings.autoPaste.toggle()
@@ -206,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.toggleLogin = { [weak self] in
             do { try Settings.setOpensAtLogin(!Settings.opensAtLogin) } catch {
-                Toast.show("没设成：\(error.localizedDescription)", seconds: 4)
+                Toast.show("登录启动设置失败：\(error.localizedDescription)", seconds: 4)
             }
             self?.refreshPanel()
         }
@@ -215,13 +218,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (key.name, key == Settings.triggerKey, {
                     Settings.triggerKey = key
                     self?.tapMonitor.stop()
-                    self?.tapMonitor = TapMonitor { self?.toggle() }
+                    self?.tapMonitor = TapMonitor { self?.tapped(by: .monitor) }
                 })
             })
         }
         model.chooseRetention = { [weak self] in
             self?.popUp([7, 30, 0].map { days in
-                (days == 0 ? "永久" : "\(days) 天（更早的移到废纸篓）", days == Settings.retentionDays, {
+                (days == 0 ? "永久" : "\(days) 天（超期记录移至废纸篓）", days == Settings.retentionDays, {
                     Settings.retentionDays = days
                     Settings.pruneSessions()
                 })
@@ -317,7 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let open = NSOpenPanel()
         open.directoryURL = URL(fileURLWithPath: "/Applications")
         open.allowedContentTypes = [.application]
-        open.message = "结果可自动粘贴到此应用"
+        open.message = "选择允许自动粘贴的应用"
         guard open.runModal() == .OK, let url = open.url,
               let id = Bundle(url: url)?.bundleIdentifier else { return }
         Settings.addedApps[id] = url.deletingPathExtension().lastPathComponent
@@ -329,11 +332,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Session
 
+    private func tapped(by watcher: PressReports.Watcher) {
+        // The second report of a press must not reopen what the first has just cancelled.
+        guard reports.isNewPress(from: watcher, at: ProcessInfo.processInfo.systemUptime) else { return }
+        Log.write("trigger (\(watcher)) while \(state)")
+        toggle()
+    }
+
     private func toggle() {
         switch state {
         case .idle: Task { @MainActor in await self.begin() }
         case .marking: Task { @MainActor in await self.finish() }
-        case .starting, .processing: break
+        case .starting: pressedWhileStarting = true
+        case .processing: break
         }
     }
 
@@ -341,15 +352,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state == .idle else { return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
-            Toast.show("请授权「屏幕录制」，然后重开 Voice Muse", seconds: 4)
+            Toast.show("屏幕录制权限未授予 · 授权后请重新启动应用", seconds: 4)
             return
         }
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
             AVCaptureDevice.requestAccess(for: .audio) { _ in }
-            Toast.show("请授权「麦克风」后再试", seconds: 4)
+            Toast.show("麦克风权限未授予 · 授权后请重试", seconds: 4)
             return
         }
         state = .starting
+        pressedWhileStarting = false
         panel.close()
         ResultCard.close()
         Settings.pruneSessions()
@@ -374,24 +386,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             self.folder = folder
+            Log.write("begin \(folder.lastPathComponent) from=\(originApp?.bundleIdentifier ?? "?") input=\(inputSourceID())")
 
-            // Listen first so words spoken during the capture are not lost.
-            let recorder = Recorder()
-            try recorder.start(to: folder.appendingPathComponent("audio.caf"))
+            // Follows the voice software's microphone; before the capture so no word is lost.
+            let recorder = Recorder(url: folder.appendingPathComponent("audio.caf"))
+            recorder.start()
             self.recorder = recorder
 
             let image = try await capture(screen)
+            // Pressed twice in a row: nothing was wanted.
+            if pressedWhileStarting { return cancel() }
             screenshot = image
-            let destination = AXIsProcessTrusted() ? targetApp?.localizedName : nil
-            let panel = OverlayPanel(screen: screen, screenshot: image, destination: destination) { timestamp in
+            windows = ScreenContext.windows(on: screen)
+            let panel = OverlayPanel(screen: screen, screenshot: image, recorder: recorder,
+                                     canMark: { [weak self, weak recorder] in
+                                         self?.state == .marking && recorder?.allowsMarking == true
+                                     }) { timestamp in
                 max(0, timestamp - recorder.startTime)
             }
             panel.present()
             overlay = panel
             state = .marking
             // Also catches the tap that voice software keeps to itself.
+            reports = PressReports()
             keyTap = KeyTap { [weak self] in
-                if self?.state == .marking { self?.toggle() }
+                if self?.state == .marking { self?.tapped(by: .keyTap) }
             }
             mouseTap = MouseTap { [weak panel] type, event in
                 guard let panel else { return false }
@@ -408,8 +427,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } catch {
             cancel()
-            Toast.show("无法开始：\(error.localizedDescription)", on: screen, seconds: 4)
+            Toast.show("标记启动失败：\(error.localizedDescription)", on: screen, seconds: 4)
         }
+    }
+
+    private func inputSourceID() -> String {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "?" }
+        return Unmanaged<CFString>.fromOpaque(id).takeUnretainedValue() as String
     }
 
     /// Feeds a swallowed click to the canvas. Clicks on other screens pass through.
@@ -424,8 +449,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let time = ProcessInfo.processInfo.systemUptime
         switch type {
         case .leftMouseDown where inside: canvas.press(at: p, timestamp: time)
-        case .leftMouseDragged where inside: canvas.drag(to: p, shift: shift, timestamp: time)
-        case .leftMouseUp where inside: canvas.release(at: p, shift: shift, timestamp: time)
+        case .leftMouseDragged where inside, .mouseMoved where inside && canvas.isBusy:
+            // Let through, so the pointer is sure to follow; only the press and release matter to others.
+            canvas.drag(to: p, shift: shift, timestamp: time)
+            return false
+        case .leftMouseUp where inside || canvas.isBusy: canvas.release(at: p, shift: shift, timestamp: time)
         case .rightMouseDown, .rightMouseUp: return inside
         default: return false
         }
@@ -475,19 +503,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .processing
         setIcon(.processing)
         let stopRequested = ProcessInfo.processInfo.systemUptime
-        // Let a dictation input method finish typing (at most 2 s).
-        // Some only type once their key press has ended them, so wait for words if ⌥ was used.
-        let spoke = keyTap?.sawOption == true
+        // Let the voice software finish typing. Some only type once their key press has
+        // ended them, so wait for words if ⌥ was used or anything was recorded.
+        let recorded = recorder?.hasAudio == true
+        let spoke = keyTap?.sawOption == true || recorded
         let text = overlay.dictation.textView
+        var waited = 0.0
         if spoke || !text.string.isEmpty || text.hasMarkedText() {
-            for _ in 0..<20 where !overlay.dictation.isSettled || (spoke && text.string.isEmpty) {
+            overlay.dictation.collecting = true
+            while state == .processing, !DictationWait.isOver(
+                elapsed: waited, listening: recorder?.isListening == true,
+                grown: overlay.dictation.hasNewWords, quiet: overlay.dictation.quiet) {
                 try? await Task.sleep(for: .milliseconds(100))
+                waited = ProcessInfo.processInfo.systemUptime - stopRequested
             }
         }
         guard state == .processing else { return } // cancelled meanwhile
+        Log.write(String(format: "stop: recorded=%d marks=%d typed=%d waited=%.1fs listening=%d",
+                         recorded ? 1 : 0, overlay.canvas.allMarks.count, text.string.count, waited,
+                         recorder?.isListening == true ? 1 : 0))
+        // Nothing said and nothing marked: a tap to close.
+        if text.string.isEmpty, !recorded, overlay.canvas.allMarks.isEmpty {
+            Log.write("cancelled: no voice")
+            let screen = overlay.screen
+            cancel()
+            Toast.show("未录到语音 · 标记已取消", on: screen)
+            return
+        }
         let typed = overlay.dictation.textView.string
         let started = recorder?.startTime ?? stopRequested
         let timing: [String: Any] = [
+            "waited": waited,
+            "voice": recorder?.voiceSpans ?? [],
+            "input": inputSourceID(),
             "stopRequested": stopRequested - started,
             "collected": ProcessInfo.processInfo.systemUptime - started,
         ]
@@ -496,6 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tapUsed = mouseTap != nil
         let size = overlay.canvas.bounds.size
         let screen = overlay.screen
+        let windows = windows
         closeSession()
         defer {
             state = .idle
@@ -504,16 +553,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let audio = folder.appendingPathComponent("audio.caf")
         do {
             let output = try await Pipeline.run(screenshot: screenshot, pointSize: size, marks: marks,
-                                                audio: audio, folder: folder,
-                                                typed: typed, insertions: insertions)
+                                                audio: recorded ? audio : nil, folder: folder,
+                                                typed: typed, insertions: insertions, windows: windows)
             last = output
             log(output, marks: marks, typed: typed, insertions: insertions, timing: timing,
                 tapUsed: tapUsed, in: folder)
             // Keep the recording only when nothing could be made of it.
             if output.heardSpeech { try? FileManager.default.removeItem(at: audio) }
-            await deliver(output, screen: screen)
+            // Say so when the words are the Mac's own, not the voice software's.
+            let fallback = recorded && typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            await deliver(output, screen: screen, note: fallback ? "（未收到语音软件文本，已采用本机识别）" : "")
         } catch {
-            Toast.show("出错了：\(error.localizedDescription)", on: screen, seconds: 5)
+            Toast.show("处理失败：\(error.localizedDescription)", on: screen, seconds: 5)
         }
     }
 
@@ -538,7 +589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Delivery
 
-    @MainActor private func deliver(_ output: Output, screen: NSScreen?) async {
+    @MainActor private func deliver(_ output: Output, screen: NSScreen?, note: String) async {
         // Give keyboard focus time to return from the overlay.
         try? await Task.sleep(for: .milliseconds(200))
         var pasted = false
@@ -551,20 +602,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             Clipboard.write(png: output.png, text: output.text)
         }
+        if !pasted {
+            Log.write("not pasted: trusted=\(AXIsProcessTrusted() ? 1 : 0) "
+                + "front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?") "
+                + "origin=\(originApp?.bundleIdentifier ?? "?") target=\(targetApp?.bundleIdentifier ?? "none")")
+        }
         ResultCard.show(output, on: screen, stage: scene, pasted: pasted) { [weak self] in
             Task { @MainActor in
                 guard let self, let front = NSWorkspace.shared.frontmostApplication else { return }
                 guard AXIsProcessTrusted() else {
                     Clipboard.write(png: output.png, text: output.text)
-                    Toast.show("已复制，按 ⌘V")
+                    Toast.show("已复制 · 按 ⌘V 粘贴")
                     return
                 }
                 _ = await self.paste(output, into: front)
             }
         }
-        var message = pasted ? "已贴入 \(targetApp?.localizedName ?? "对话框")" : "没自动贴。点进对话框，再点右下角卡片"
-        if !output.heardSpeech { message += "（没听到语音）" }
-        Toast.show(message, on: screen, seconds: 3)
+        var message = pasted ? "已粘贴至 \(targetApp?.localizedName ?? "对话框")" : "未自动粘贴 · 选中输入框后点击右下角卡片"
+        message += output.heardSpeech ? note : "（未识别到语音）"
+        Log.write("done: pasted=\(pasted ? 1 : 0) heard=\(output.heardSpeech ? 1 : 0)")
+        Toast.show(message, on: screen, seconds: note.isEmpty ? 3 : 5)
     }
 
     @MainActor private func bringForward(_ app: NSRunningApplication) async -> Bool {
@@ -589,11 +646,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for step in Clipboard.steps(forBundleID: app.bundleIdentifier) {
             // Never paste into a different app than the one intended.
             guard isFrontmost(app) else {
+                Log.write("paste stopped before \(step): front="
+                    + (NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"))
                 complete = false
                 break
             }
             Clipboard.write(png: step == .image ? output.png : nil,
-                            text: step == .text ? output.text : nil)
+                            text: step == .text ? Clipboard.text(output.text, forBundleID: app.bundleIdentifier) : nil)
             pressPaste()
             try? await Task.sleep(for: .milliseconds(700))
         }

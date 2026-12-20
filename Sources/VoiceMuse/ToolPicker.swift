@@ -1,42 +1,41 @@
 import AppKit
 import VoiceMuseCore
 
-/// Three translucent icons for the mark kinds: box, arrow, pen (F1, F2, F3).
+/// Three icons for the mark kinds: box, arrow, pen (F1, F2, F3).
 /// Resting the pointer on one selects it: some voice software stops listening on a click or a key.
 /// Like the capsule it takes no clicks itself; the canvas handles them.
 final class ToolPicker: NSView {
     static let kinds: [(kind: MarkKind, symbol: String)] = [
         (.box, "rectangle"), (.arrow, "arrow.up.right"), (.pen, ""),
     ]
-    private static let cell: CGFloat = 64
+    private static let cell: CGFloat = 40
+    private static let gap: CGFloat = 2
+    private static let inset: CGFloat = 6
     var onChange: (MarkKind) -> Void = { _ in }
-    private var dots: [CALayer] = []
+    private var dots: [NSView] = []
     private var icons: [NSImageView] = []
 
     init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.cell * CGFloat(Self.kinds.count) + 8, height: 88))
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(white: 1, alpha: 0.55).cgColor
-        layer?.borderColor = NSColor(white: 0, alpha: 0.08).cgColor
-        layer?.borderWidth = 0.5
-        layer?.cornerRadius = 16 // same as the capsule
-        layer?.shadowOpacity = 0.08
-        layer?.shadowRadius = 5
-        layer?.shadowOffset = CGSize(width: 0, height: -2)
+        let count = CGFloat(Self.kinds.count)
+        super.init(frame: CGRect(x: 0, y: 0, width: 2 * Self.inset + count * Self.cell + (count - 1) * Self.gap,
+                                 height: Glass.height))
+        Glass.apply(to: self)
 
         for (i, item) in Self.kinds.enumerated() {
-            let x = 4 + Self.cell * CGFloat(i)
-            let dot = CALayer()
-            dot.frame = CGRect(x: x + 4, y: 16, width: 56, height: 56)
-            dot.cornerRadius = 12
-            layer?.addSublayer(dot)
+            let x = Self.inset + (Self.cell + Self.gap) * CGFloat(i)
+            // A view rather than a bare layer, so that it stays above the glass.
+            let dot = NSView(frame: CGRect(x: x, y: 6, width: Self.cell, height: 32))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 16
+            addSubview(dot)
             dots.append(dot)
 
             let image = item.kind == .pen ? Self.pencil()
                 : NSImage(systemSymbolName: item.symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(pointSize: 28, weight: .light))
-            let icon = NSImageView(frame: CGRect(x: x + 10, y: 22, width: 44, height: 44))
+                    .withSymbolConfiguration(.init(pointSize: 16, weight: .regular))
+            let icon = NSImageView(frame: CGRect(x: x + 9, y: 11, width: 22, height: 22))
             icon.image = image
+            icon.imageScaling = .scaleProportionallyDown
             addSubview(icon)
             icons.append(icon)
         }
@@ -85,7 +84,7 @@ final class ToolPicker: NSView {
     /// The icon under `p`, in the parent's coordinates.
     func kind(at p: CGPoint) -> MarkKind? {
         guard frame.contains(p) else { return nil }
-        let i = Int((p.x - frame.minX - 4) / Self.cell)
+        let i = Int((p.x - frame.minX - Self.inset) / (Self.cell + Self.gap))
         return Self.kinds[min(max(i, 0), Self.kinds.count - 1)].kind
     }
 
@@ -99,8 +98,8 @@ final class ToolPicker: NSView {
     private func highlight(_ kind: MarkKind) {
         for (i, item) in Self.kinds.enumerated() {
             let on = item.kind == kind
-            dots[i].backgroundColor = on ? NSColor(white: 0, alpha: 0.09).cgColor : NSColor.clear.cgColor
-            icons[i].contentTintColor = NSColor(white: 0, alpha: on ? 0.75 : 0.38)
+            dots[i].layer?.backgroundColor = on ? NSColor(white: 1, alpha: 0.16).cgColor : NSColor.clear.cgColor
+            icons[i].contentTintColor = NSColor(white: 0.96, alpha: on ? 1 : 0.7)
         }
     }
 }

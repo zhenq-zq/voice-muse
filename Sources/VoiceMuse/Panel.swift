@@ -82,7 +82,7 @@ struct PanelView: View {
                 link("记录保留期限", model.retentionDays == 0 ? "永久 ›" : "\(model.retentionDays) 天 ›",
                      model.chooseRetention)
                 line
-                link("系统权限", model.missingPermissions == 0 ? "已全部授权 ›" : "缺 \(model.missingPermissions) 项 ›",
+                link("系统权限", model.missingPermissions == 0 ? "已全部授权 ›" : "\(model.missingPermissions) 项未授权 ›",
                      model.showPermissions, color: model.missingPermissions == 0 ? dim : ink)
             }
             HStack {
@@ -168,7 +168,7 @@ struct PanelView: View {
             }
             .padding(.vertical, 9)
         } else {
-            Text("还没有结果").foregroundColor(dim).frame(maxWidth: .infinity).padding(.vertical, 14)
+            Text("暂无结果").foregroundColor(dim).frame(maxWidth: .infinity).padding(.vertical, 14)
         }
     }
 
@@ -182,7 +182,7 @@ struct PanelView: View {
             }
             .frame(height: 35)
         } else {
-            Text("还没有结果").foregroundColor(dim).frame(maxWidth: .infinity).frame(height: 35)
+            Text("暂无结果").foregroundColor(dim).frame(maxWidth: .infinity).frame(height: 35)
         }
     }
 

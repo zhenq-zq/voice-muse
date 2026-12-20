@@ -1,21 +1,50 @@
 import Foundation
 
 public enum Report {
-    /// The image path sits alone on its own line: Claude Code turns a pasted image
-    /// path into an attachment, and other agents can read the file from it.
-    public static func text(marks: [Mark], paired: Paired, imagePath: String) -> String {
-        var lines = ["【屏幕标记】截图上的编号与下面一一对应。", imagePath, ""]
+    public static let imageLabel = "截图位置："
+
+    /// The message that goes with the picture. `source` says what is to be changed.
+    public static func text(marks: [Mark], paired: Paired, imagePath: String, source: String? = nil) -> String {
+        var lines = [marks.isEmpty ? "依据截图修改：" : "按截图编号修改：", imageLabel + imagePath]
+        if let source { lines.append(source) }
         if !paired.overall.isEmpty {
-            lines.append("整体说明：" + join(paired.overall))
+            lines.append("总体要求：" + join(paired.overall))
         }
+        if !marks.isEmpty { lines.append("") }
+
+        // Several marks are often one remark: those drawn without a word go with the next one said.
+        var groups: [(numbers: [Int], said: String?)] = []
+        var silent: [Int] = []
         for mark in marks.sorted(by: { $0.number < $1.number }) {
-            let said = paired.byMark[mark.number].map(join) ?? "（未说明）"
-            lines.append("\(mark.number)（\(mark.kind.label)）：\(said)")
+            if let sentences = paired.byMark[mark.number] {
+                groups.append((silent + [mark.number], join(sentences)))
+                silent = []
+            } else {
+                silent.append(mark.number)
+            }
         }
+        if !silent.isEmpty {
+            if groups.isEmpty {
+                groups.append((silent, nil))
+            } else {
+                groups[groups.count - 1].numbers += silent
+            }
+        }
+        for group in groups {
+            let said = group.said ?? (paired.overall.isEmpty ? "（无说明）" : "见总体要求")
+            lines.append(group.numbers.map(circled).joined() + " " + said)
+        }
+
         if marks.isEmpty && paired.overall.isEmpty {
-            lines.append("（没有识别到语音）")
+            lines.append("（未识别到语音）")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// ① to ⑳, as drawn on the picture.
+    private static func circled(_ number: Int) -> String {
+        guard (1...20).contains(number), let scalar = Unicode.Scalar(0x2460 + number - 1) else { return "(\(number))" }
+        return String(scalar)
     }
 
     private static func join(_ sentences: [Sentence]) -> String {

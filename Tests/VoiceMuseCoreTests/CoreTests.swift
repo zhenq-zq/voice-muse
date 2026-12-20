@@ -109,6 +109,11 @@ private func say(_ text: String, at: Double, step: Double = 0.2) -> [Token] {
         #expect(merged[0].start >= 5)
     }
 
+    @Test func typedTextThatStoppedPartWayGivesWayToLocal() {
+        let local = say("这个标题", at: 0) + say("下面的正文字号偏小需要统一放大一些", at: 3)
+        #expect(Align.merge(typed: "这个标题", local: local, silences: [], insertions: []) == local)
+    }
+
     @Test func noTypedTextFallsBackToLocal() {
         let local = say("改大", at: 0)
         #expect(Align.merge(typed: "  ", local: local, silences: [], insertions: []) == local)
@@ -119,6 +124,42 @@ private func say(_ text: String, at: Double, step: Double = 0.2) -> [Token] {
                                  insertions: [.init(length: 2, time: 2), .init(length: 4, time: 9)])
         #expect(merged.map(\.text).joined() == "改大删掉")
         #expect(merged[0].start < 2 && merged[2].start > 8)
+    }
+}
+
+@Suite struct PressReportsTests {
+    private func acted(_ seen: [(PressReports.Watcher, Double)]) -> [Bool] {
+        var reports = PressReports()
+        return seen.map { reports.isNewPress(from: $0.0, at: $0.1) }
+    }
+
+    @Test func onePressSeenByBothWatchersActsOnce() {
+        let result = acted([(.keyTap, 1.0), (.monitor, 1.01), (.keyTap, 1.2), (.monitor, 1.21)])
+        #expect(result == [true, false, true, false])
+    }
+
+    @Test func pressesSeenByOneWatcherAllCount() {
+        let result = acted([(.monitor, 1.0), (.monitor, 1.2), (.keyTap, 3.0)])
+        #expect(result == [true, true, true])
+    }
+}
+
+@Suite struct ContextTests {
+    private let deck = WindowInfo(id: 1, pid: 2, app: "PowerPoint", title: "talk",
+                                  frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+    private let status = [ScreenText("Slide 3 of 11", CGRect(x: 10, y: 580, width: 90, height: 14))]
+
+    @Test func namesTheFileAndPageUnderTheMarks() {
+        let line = Context.source(marks: [box(1, 0, 1)], windows: [deck], texts: status,
+                                  document: { _ in "/a/talk.pptx" })
+        #expect(line == "待改文件：/a/talk.pptx（第 3 页）")
+    }
+
+    @Test func fallsBackToTheAppOrTheWebPage() {
+        #expect(Context.source(marks: [], windows: [deck], texts: []) == "当前应用：PowerPoint")
+        let web = Context.source(marks: [], windows: [deck], texts: [], document: { _ in "https://a.b/c" })
+        #expect(web == "当前网页：https://a.b/c")
+        #expect(Context.source(marks: [], windows: [], texts: []) == nil)
     }
 }
 
@@ -141,16 +182,34 @@ private func say(_ text: String, at: Double, step: Double = 0.2) -> [Token] {
 }
 
 @Suite struct OutputTests {
-    @Test func reportListsEveryNumberAndKeepsPathOnItsOwnLine() {
-        let marks = [box(1, 0, 1), Mark(number: 2, kind: .arrow, from: .zero, to: CGPoint(x: 9, y: 9), start: 2, end: 3)]
+    @Test func reportFollowsTheTemplate() {
+        let marks = [box(1, 0, 1), box(2, 2, 3)]
         let paired = Paired(overall: [Sentence("整体偏挤", 0, 1)],
                             byMark: [1: [Sentence("字太小", 0, 1), Sentence("改大。", 1, 2)]])
-        let lines = Report.text(marks: marks, paired: paired, imagePath: "/tmp/x/mark.png")
-            .components(separatedBy: "\n")
-        #expect(lines.contains("/tmp/x/mark.png"))
-        #expect(lines.contains("整体说明：整体偏挤"))
-        #expect(lines.contains("1（框）：字太小，改大。"))
-        #expect(lines.contains("2（箭头）：（未说明）"))
+        let text = Report.text(marks: marks, paired: paired, imagePath: "/tmp/x/mark.png",
+                               source: "待改文件：/a/talk.pptx")
+        #expect(text == """
+            按截图编号修改：
+            截图位置：/tmp/x/mark.png
+            待改文件：/a/talk.pptx
+            总体要求：整体偏挤
+
+            ①② 字太小，改大。
+            """)
+    }
+
+    @Test func silentMarksJoinTheNextRemark() {
+        let marks = (1...5).map { box($0, Double($0), Double($0) + 1) }
+        let paired = Paired(overall: [], byMark: [1: [Sentence("换颜色", 0, 1)], 4: [Sentence("加标题", 3, 4)],
+                                                 5: [Sentence("换图标", 4, 5)]])
+        let lines = Report.text(marks: marks, paired: paired, imagePath: "/p.png").components(separatedBy: "\n")
+        #expect(lines.suffix(3) == ["① 换颜色", "②③④ 加标题", "⑤ 换图标"])
+    }
+
+    @Test func terminalsGetThePathOnItsOwnLine() {
+        let text = Report.text(marks: [], paired: Paired(overall: [], byMark: [:]), imagePath: "/p.png")
+        #expect(Clipboard.text(text, forBundleID: "com.apple.Terminal").components(separatedBy: "\n").contains("/p.png"))
+        #expect(Clipboard.text(text, forBundleID: "com.stablyai.orca") == text)
     }
 
     @Test func clickMakesNoMarkAndPenKeepsItsPath() {
@@ -267,5 +326,44 @@ private func say(_ text: String, at: Double, step: Double = 0.2) -> [Token] {
         #expect(!r5)
         let r6 = d.modifierChanged(keyCode: 61, down: false, alone: true, at: 4.1)
         #expect(!r6)
+    }
+}
+
+@Suite struct VoiceGateTests {
+    @Test func noMarkingBeforeTheVoiceSoftwareRecords() {
+        var gate = VoiceGate()
+        gate.update(listening: false, at: 1)
+        let allowed = gate.allowsMarking(at: 1)
+        #expect(!allowed)
+        #expect(!gate.hasListened)
+    }
+
+    @Test func markingFollowsTheRecording() {
+        var gate = VoiceGate()
+        gate.update(listening: true, at: 2)
+        let during = gate.allowsMarking(at: 30)
+        gate.update(listening: false, at: 31)
+        let blink = gate.allowsMarking(at: 31.3)
+        gate.update(listening: false, at: 32)
+        let stopped = gate.allowsMarking(at: 32)
+        #expect(during)
+        #expect(blink)
+        #expect(!stopped)
+        #expect(gate.hasListened)
+    }
+
+    private func over(_ elapsed: Double, listening: Bool = false,
+                      grown: Bool = false, quiet: Double = 9) -> Bool {
+        DictationWait.isOver(elapsed: elapsed, listening: listening, grown: grown, quiet: quiet)
+    }
+
+    @Test func oneTapIsAlwaysEnough() {
+        #expect(!over(0.5, grown: true, quiet: 0.2))                   // still typing
+        #expect(over(0.7, listening: true, grown: true, quiet: 0.7))   // words in, microphone open
+        #expect(!over(1.0, listening: true))
+        #expect(over(1.2, listening: true))                            // never heard the end
+        #expect(!over(2.0))                                            // words may follow the recording
+        #expect(over(2.5))
+        #expect(over(2.5, listening: true, grown: true, quiet: 0))     // never later than this
     }
 }

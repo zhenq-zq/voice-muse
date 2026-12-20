@@ -19,6 +19,13 @@ public enum Clipboard {
         return [.image, .text]
     }
 
+    /// A terminal gets only the text, and Claude Code there attaches the picture
+    /// from a path that stands alone on its line.
+    public static func text(_ text: String, forBundleID id: String?) -> String {
+        guard let id, terminals.contains(id) else { return text }
+        return text.replacingOccurrences(of: "\n" + Report.imageLabel, with: "\n" + Report.imageLabel + "\n")
+    }
+
     public static func write(png: Data?, text: String?, to pasteboard: NSPasteboard = .general) {
         let item = NSPasteboardItem()
         if let png { item.setData(png, forType: .png) }

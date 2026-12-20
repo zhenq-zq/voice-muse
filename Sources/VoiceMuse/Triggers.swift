@@ -93,6 +93,7 @@ final class KeyTap {
     private lazy var detector = TapDetector(keyCode: key.keyCode)
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
+    private var retired: [(CFMachPort, CFRunLoopSource?)] = []
     private var timer: Timer?
     private var knownTaps: Set<UInt32> = []
     private let action: () -> Void
@@ -114,13 +115,14 @@ final class KeyTap {
     func stop() {
         timer?.invalidate()
         timer = nil
-        remove()
+        retire()
+        discardRetired()
     }
 
     deinit { stop() }
 
     private func install() {
-        remove()
+        retire()
         let types: [CGEventType] = [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown]
         port = CGEvent.tapCreate(
             tap: .cghidEventTap, place: .headInsertEventTap, options: .listenOnly,
@@ -134,14 +136,21 @@ final class KeyTap {
         guard let port else { return NSLog("VoiceMuse: key tap unavailable") }
         source = CFMachPortCreateRunLoopSource(nil, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.discardRetired() }
     }
 
-    private func remove() {
-        guard let port else { return }
-        CGEvent.tapEnable(tap: port, enable: false)
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        CFMachPortInvalidate(port)
-        self.port = nil
+    private func retire() {
+        if let port { retired.append((port, source)) }
+        (port, source) = (nil, nil)
+    }
+
+    private func discardRetired() {
+        for (port, source) in retired {
+            CGEvent.tapEnable(tap: port, enable: false)
+            if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+            CFMachPortInvalidate(port)
+        }
+        retired = []
     }
 
     private func handle(_ type: CGEventType, _ event: CGEvent) {
@@ -151,11 +160,15 @@ final class KeyTap {
         }
         guard type == .flagsChanged else { return detector.interrupt() }
         let code = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        if Int(code) == kVK_Option || Int(code) == kVK_RightOption { sawOption = true }
+        if Int(code) == kVK_Option || Int(code) == kVK_RightOption, !sawOption {
+            sawOption = true
+            Log.write("option pressed")
+        }
         let down = event.flags.rawValue & UInt64(key.flag) != 0
         let held = event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift])
         let alone = down ? !held.contains(.maskShift) && held.rawValue.nonzeroBitCount == 1 : held.isEmpty
         if code == key.keyCode { NSLog("VoiceMuse: trigger %@ while marking", down ? "down" : "up") }
+        // Not the event's own time: at this level a real keyboard stamps it in other units.
         if detector.modifierChanged(keyCode: code, down: down, alone: alone,
                                     at: ProcessInfo.processInfo.systemUptime) {
             action()

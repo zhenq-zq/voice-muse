@@ -16,7 +16,9 @@ public enum Silence {
         }
         guard levels.count > 1 else { return [] }
 
-        let sorted = levels.sorted()
+        // Digital silence is time nobody recorded, not how quiet the room is.
+        let sorted = levels.filter { $0 > -119 }.sorted()
+        guard sorted.count > 1 else { return [] }
         let floor = sorted[sorted.count / 10]
         let peak = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
         // No usable dynamic range: constant noise or nothing but silence.

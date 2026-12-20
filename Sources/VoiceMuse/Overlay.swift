@@ -10,12 +10,17 @@ final class OverlayPanel: NSPanel {
     private var capsuleWatch: Timer?
     private var hovered: MarkKind?
 
-    init(screen: NSScreen, screenshot: CGImage, destination: String?,
+    init(screen: NSScreen, screenshot: CGImage,
+         recorder: Recorder, canMark: @escaping () -> Bool,
          now: @escaping (TimeInterval) -> Double) {
         canvas = OverlayView(frame: CGRect(origin: .zero, size: screen.frame.size),
                              screenshot: screenshot, now: now)
         dictation.now = now
-        dictation.showHint(destination: destination)
+        Glass.prepare(screenshot, size: screen.frame.size)
+        dictation.timeline.level = { recorder.level(from: $0, to: $1) }
+        dictation.recorder = recorder
+        dictation.timeline.now = { now(ProcessInfo.processInfo.systemUptime) }
+        dictation.timeline.marks = { [weak canvas] in canvas?.allMarks ?? [] }
         super.init(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         level = .screenSaver
@@ -26,48 +31,33 @@ final class OverlayPanel: NSPanel {
         hidesOnDeactivate = false
         animationBehavior = .none
         contentView = canvas
-        // Mirrors the input method's capsule: centred on the visible area, just off its edge.
-        let visible = screen.visibleFrame
-        dictation.place(topCenter: CGPoint(x: visible.midX - screen.frame.minX,
-                                           y: screen.frame.maxY - visible.maxY + 5))
+        // The capsule at the top middle of the screen, the icons just right of it, level.
+        let top = screen.frame.maxY - screen.visibleFrame.maxY + 5
+        dictation.place(topCenter: CGPoint(x: screen.frame.width / 2, y: top))
         canvas.addSubview(dictation)
-        // Just right of where the capsule grows to, level with it.
-        let beside = visible.midX - screen.frame.minX + DictationCard.open.width / 2 + 28
-        tools.setFrameOrigin(CGPoint(x: min(beside, visible.maxX - screen.frame.minX - tools.frame.width - 8),
-                                     y: screen.frame.maxY - visible.maxY + 5))
+        tools.setFrameOrigin(CGPoint(x: dictation.frame.maxX + 16, y: top))
         tools.onChange = { [weak canvas] in canvas?.tool = $0 }
         canvas.addSubview(tools)
-        // Both can be dragged; where they are left is remembered, a double click puts them back.
+        // They drag as one, so they stay level; where they are left is remembered, and a
+        // double click puts them back.
         canvas.controls = [dictation, tools]
-        let home = [ObjectIdentifier(dictation): dictation.frame.origin, ObjectIdentifier(tools): tools.frame.origin]
-        let names = [ObjectIdentifier(dictation): "capsule", ObjectIdentifier(tools): "tools"]
-        for control in canvas.controls {
-            let offset = Settings.offset(of: names[ObjectIdentifier(control)]!)
-            let origin = home[ObjectIdentifier(control)]!
-            canvas.move(control, to: CGPoint(x: origin.x + offset.width, y: origin.y + offset.height))
-        }
-        // The capsule opens wide while you talk; the icons stay clear of it wherever either was left.
-        let open = dictation.openFrame
-        if tools.frame.intersects(open.insetBy(dx: -16, dy: 0)) {
-            let right = open.maxX + 28
-            let x = right + tools.frame.width <= canvas.bounds.width ? right : open.minX - 28 - tools.frame.width
-            canvas.move(tools, to: CGPoint(x: x, y: tools.frame.minY))
-        }
+        let home = dictation.frame.origin
+        let offset = Settings.offset(of: "controls")
+        canvas.shiftControls(by: offset)
+        canvas.canMark = canMark
+        canvas.onRefused = { [weak dictation] in dictation?.refuse() }
         canvas.onClick = { [weak tools] view, point in
             if view === tools { _ = tools?.pick(at: point) }
         }
-        canvas.onMoved = { [unowned canvas] view in
-            let origin = home[ObjectIdentifier(view)]!
-            // The capsule may be open; its centre is what stays put.
-            let dx = view === canvas.controls[0] ? (view.frame.midX - canvas.restingCentre) : view.frame.minX - origin.x
-            Settings.setOffset(CGSize(width: dx, height: view.frame.minY - origin.y),
-                               of: names[ObjectIdentifier(view)]!)
+        canvas.onMoved = { [unowned dictation] _ in
+            Settings.setOffset(CGSize(width: dictation.frame.minX - home.x, height: dictation.frame.minY - home.y),
+                               of: "controls")
         }
-        canvas.onReset = { [weak canvas] view in
-            Settings.setOffset(nil, of: names[ObjectIdentifier(view)]!)
-            canvas?.move(view, to: home[ObjectIdentifier(view)]!)
+        canvas.onReset = { [weak canvas, unowned dictation] _ in
+            Settings.setOffset(nil, of: "controls")
+            canvas?.shiftControls(by: CGSize(width: home.x - dictation.frame.minX,
+                                             height: home.y - dictation.frame.minY))
         }
-        canvas.restingCentre = visible.midX - screen.frame.minX
         setFrame(screen.frame, display: false)
     }
 
@@ -85,6 +75,7 @@ final class OverlayPanel: NSPanel {
 
     func present() {
         makeKeyAndOrderFront(nil)
+        dictation.start()
         makeFirstResponder(dictation.textView)
         capsuleWatch = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -107,6 +98,7 @@ final class OverlayPanel: NSPanel {
     override func orderOut(_ sender: Any?) {
         capsuleWatch?.invalidate()
         capsuleWatch = nil
+        dictation.stop()
         super.orderOut(sender)
     }
 
@@ -134,85 +126,53 @@ final class OverlayPanel: NSPanel {
     }
 }
 
-/// Dictation streams its words as marked text, which `textDidChange` never reports.
-final class LiveTextView: NSTextView {
-    var onMarkedText: () -> Void = {}
-
-    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        onMarkedText()
-        scrollToEndOfDocument(nil)
-    }
-}
-
-/// A capsule with the paste destination that grows to show the live dictation text.
-/// Clicks pass through to the canvas.
+/// A capsule with a status dot and the voice timeline: green while waiting, red once the voice
+/// software is recording. The words a dictation input method types land in a text view too
+/// small to see. Clicks pass through to the canvas.
 final class DictationCard: NSView, NSTextViewDelegate {
-    let textView = LiveTextView(frame: CGRect(x: 0, y: 0, width: 524, height: 52))
+    let textView = NSTextView(frame: CGRect(x: 0, y: 0, width: 524, height: 52))
+    let timeline = TimelineView(frame: CGRect(x: 41, y: (Glass.height - 28) / 2, width: 200, height: 28))
+    weak var recorder: Recorder?
+    /// Text length when the voice software last began to record.
+    private(set) var baseline = 0
+    private var wasListening = false
+    private var stoppedAt = Date.distantPast
+    private var listeningSince = Date.distantPast
+    private var seen = ""
+    private var refusedUntil = Date.distantPast
+    /// Set once marking is over and only the words are awaited.
+    var collecting = false
+    private let status = NSTextField(labelWithString: "")
     private(set) var insertions: [Align.Insertion] = []
     private(set) var lastChange = Date.distantPast
     var now: (TimeInterval) -> Double = { _ in 0 }
-    private let label = NSTextField(labelWithString: "")
-    /// Same size as 豆包's capsule while there is no text.
-    private static let idle = CGSize(width: 168, height: 32)
-    static let open = CGSize(width: 560, height: 88)
-    private var topCenter = CGPoint.zero
-    private var expanded = false
-
-    func showHint(destination: String?) {
-        let hint = NSMutableAttributedString()
-        func add(_ s: String, _ color: NSColor) {
-            hint.append(NSAttributedString(string: s, attributes: [
-                .font: NSFont.systemFont(ofSize: 12), .foregroundColor: color, .kern: 0.4,
-            ]))
-        }
-        add("●  ", Renderer.accent)
-        add(destination.map { "贴到 \($0)" } ?? "完成后手动贴", .white)
-        label.attributedStringValue = hint
-    }
-
-    func place(topCenter: CGPoint) {
-        self.topCenter = topCenter
-        frame = targetFrame
-    }
-
-    /// Where it will be once it has grown around the words.
-    var openFrame: CGRect {
-        CGRect(origin: CGPoint(x: topCenter.x - Self.open.width / 2, y: topCenter.y), size: Self.open)
-    }
-
-    /// Moved by hand: it keeps growing from wherever it was left.
-    func moved() { topCenter = CGPoint(x: frame.midX, y: frame.minY) }
-
-    /// The parent is flipped, so the top edge stays put and the capsule grows downward.
-    private var targetFrame: CGRect {
-        let size = expanded ? Self.open : Self.idle
-        return CGRect(x: (topCenter.x - size.width / 2).rounded(), y: topCenter.y,
-                      width: size.width, height: size.height)
-    }
-
-    private let scroll = NSScrollView(frame: CGRect(x: 18, y: 6, width: 524, height: 1))
+    private let dot = NSView(frame: CGRect(x: 20, y: (Glass.height - 7) / 2, width: 7, height: 7))
+    private let scroll = NSScrollView(frame: CGRect(x: 41, y: 6, width: 524, height: 1))
+    private var redraw: Timer?
+    private static let ready = NSColor(srgbRed: 48 / 255, green: 209 / 255, blue: 88 / 255, alpha: 1)
+    private static let listening = NSColor(srgbRed: 1, green: 69 / 255, blue: 58 / 255, alpha: 1)
 
     init() {
-        super.init(frame: CGRect(origin: .zero, size: Self.idle))
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(white: 0.1, alpha: 0.84).cgColor
-        layer?.cornerRadius = Self.idle.height / 2
-        layer?.masksToBounds = true
+        super.init(frame: CGRect(x: 0, y: 0, width: 261, height: Glass.height))
+        Glass.apply(to: self)
 
-        label.alignment = .center
-        label.lineBreakMode = .byTruncatingTail
-        label.frame = CGRect(x: 0, y: 8, width: Self.idle.width, height: 16)
-        label.autoresizingMask = [.width, .minYMargin]
-        addSubview(label)
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 3.5
+        dot.layer?.backgroundColor = Self.ready.cgColor
+        addSubview(dot)
+        addSubview(timeline)
+        status.font = .systemFont(ofSize: 12.5, weight: .medium)
+        status.alignment = .center
+        status.frame = CGRect(x: 36, y: (Glass.height - 17) / 2, width: 213, height: 17)
+        addSubview(status)
 
         textView.font = .systemFont(ofSize: 14)
-        textView.textColor = .white
-        textView.insertionPointColor = Renderer.accent
+        textView.textColor = .clear
+        textView.insertionPointColor = .clear
+        textView.markedTextAttributes = [.foregroundColor: NSColor.clear]
         textView.drawsBackground = false
         textView.isRichText = false
         textView.delegate = self
-        textView.onMarkedText = { [weak self] in self?.resize() }
         textView.isVerticallyResizable = true
         textView.textContainer?.widthTracksTextView = true
         // Never hidden: a hidden view cannot take the dictated text.
@@ -221,31 +181,85 @@ final class DictationCard: NSView, NSTextViewDelegate {
         addSubview(scroll)
     }
 
-    private func resize() {
-        guard expanded == textView.string.isEmpty else { return }
-        expanded.toggle()
-        scroll.frame.size.height = expanded ? Self.open.height - 36 : 1
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.18
-            animator().frame = targetFrame
-        }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The parent is flipped, so the top edge stays put.
+    func place(topCenter: CGPoint) {
+        setFrameOrigin(CGPoint(x: (topCenter.x - frame.width / 2).rounded(), y: topCenter.y))
     }
 
-    required init?(coder: NSCoder) { fatalError("not used") }
+    func start() {
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        redraw = timer
+    }
+
+    func refresh() {
+        observe()
+        let listening = recorder?.isListening == true
+        if listening && !wasListening {
+            baseline = textView.string.count
+            listeningSince = Date()
+        }
+        if !listening && wasListening { stoppedAt = Date() }
+        wasListening = listening
+        dot.layer?.backgroundColor = (listening ? Self.listening : Self.ready).cgColor
+
+        // Words only where something needs doing; otherwise the voice itself is shown.
+        var message: String?
+        if collecting {
+            message = "文本接收中"
+        } else if !listening {
+            message = recorder?.hasListened == true ? "语音输入已停止 · 按 ⌥ 开启" : "语音输入未开启 · 按 ⌥ 开启"
+        } else if recorder?.isRecording == false, Date().timeIntervalSince(listeningSince) > 0.6 {
+            message = "麦克风无法打开 · 未录音"
+        }
+        status.stringValue = message ?? ""
+        status.isHidden = message == nil
+        timeline.isHidden = message != nil
+        let refused = Date() < refusedUntil
+        status.textColor = refused ? Self.listening : NSColor(white: 0.96, alpha: 1)
+        layer?.borderColor = Self.listening.cgColor
+        layer?.cornerRadius = Glass.height / 2
+        layer?.borderWidth = refused ? 2 : 0
+        timeline.needsDisplay = true
+    }
+
+    /// A mark was tried with the voice off: show why nothing was drawn.
+    func refuse() {
+        guard !collecting else { return } // marking is over
+        if Date() >= refusedUntil { Log.write("mark refused: voice off") }
+        refusedUntil = Date().addingTimeInterval(1.2)
+        refresh()
+    }
+
+    func stop() {
+        redraw?.invalidate()
+        redraw = nil
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func textDidChange(_ notification: Notification) {
-        lastChange = Date()
-        insertions.append(.init(length: textView.string.count, time: now(ProcessInfo.processInfo.systemUptime)))
-        resize()
-        textView.scrollToEndOfDocument(nil)
+        observe()
     }
 
-    /// Dictation revises its last words shortly after you stop talking.
-    var isSettled: Bool {
-        !textView.hasMarkedText() && Date().timeIntervalSince(lastChange) > 0.7
+    /// Looked at as well as heard of: uncommitted text changes without any notification.
+    private func observe() {
+        let text = textView.string
+        guard text != seen else { return }
+        seen = text
+        lastChange = Date()
+        insertions.append(.init(length: text.count, time: now(ProcessInfo.processInfo.systemUptime)))
     }
+
+    /// Words have arrived since the voice software last began to record.
+    var hasNewWords: Bool { textView.string.count > baseline }
+
+    /// Since the words last changed or the voice software let go, whichever is later.
+    var quiet: TimeInterval { Date().timeIntervalSince(max(lastChange, stoppedAt)) }
 }
 
 final class OverlayView: NSView {
@@ -279,16 +293,21 @@ final class OverlayView: NSView {
     var onClick: (NSView, CGPoint) -> Void = { _, _ in }
     var onMoved: (NSView) -> Void = { _ in }
     var onReset: (NSView) -> Void = { _ in }
-    /// Where the middle of the capsule is when nobody has moved it.
-    var restingCentre: CGFloat = 0
+    var canMark: () -> Bool = { true }
+    var onRefused: () -> Void = {}
     private var held: (view: NSView, grab: CGSize, start: CGPoint, moved: Bool)?
     private var lastClick: (view: NSView, time: TimeInterval)?
 
-    /// Keeps the control on screen.
-    func move(_ control: NSView, to origin: CGPoint) {
-        control.setFrameOrigin(CGPoint(x: min(max(origin.x, 0), bounds.width - control.frame.width),
-                                       y: min(max(origin.y, 0), bounds.height - control.frame.height)))
-        (control as? DictationCard)?.moved()
+    /// Moves all the controls by the same amount, keeping every one on screen.
+    func shiftControls(by delta: CGSize) {
+        let all = controls.reduce(CGRect.null) { $0.union($1.frame) }
+        guard !all.isNull else { return }
+        let dx = min(max(delta.width, -all.minX), bounds.width - all.maxX)
+        let dy = min(max(delta.height, -all.minY), bounds.height - all.maxY)
+        for control in controls {
+            control.setFrameOrigin(CGPoint(x: control.frame.minX + dx, y: control.frame.minY + dy))
+            control.subviews.forEach { $0.needsDisplay = true } // the glass shows what is under it
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -310,6 +329,7 @@ final class OverlayView: NSView {
             held = (control, CGSize(width: p.x - control.frame.minX, height: p.y - control.frame.minY), p, false)
             return
         }
+        guard canMark() else { return onRefused() }
         let t = now(timestamp)
         draft = Mark(number: marks.count + 1, kind: tool, from: p, to: p, start: t, end: t,
                      points: tool == .pen ? [p] : [])
@@ -321,7 +341,8 @@ final class OverlayView: NSView {
             control.moved = control.moved || hypot(p.x - control.start.x, p.y - control.start.y) >= Mark.clickSlop
             held = control
             if control.moved {
-                move(control.view, to: CGPoint(x: p.x - control.grab.width, y: p.y - control.grab.height))
+                shiftControls(by: CGSize(width: p.x - control.grab.width - control.view.frame.minX,
+                                         height: p.y - control.grab.height - control.view.frame.minY))
             }
             return
         }

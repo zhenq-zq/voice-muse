@@ -91,7 +91,7 @@ enum ResultCard {
         thumbnail.round(10, border: 0.5, color: NSColor(white: 0, alpha: 0.12))
         glass.addSubview(thumbnail)
 
-        let pasteButton = CardButton(title: "贴到当前框", fill: .controlAccentColor, ink: .white, action: paste)
+        let pasteButton = CardButton(title: "粘贴到当前输入框", fill: .controlAccentColor, ink: .white, action: paste)
         pasteButton.frame = CGRect(x: inset, y: inset, width: thumbWidth, height: buttonHeight)
         glass.addSubview(pasteButton)
 
@@ -130,15 +130,15 @@ enum ResultCard {
         thumbnail.frameCenterRotation = 3
         content.addSubview(thumbnail)
 
-        let pasteButton = CardButton(title: "贴到当前框", fill: color(colors.accent), ink: color(colors.ink)) {
+        let pasteButton = CardButton(title: "粘贴到当前输入框", fill: color(colors.accent), ink: color(colors.ink)) {
             mascot?.cheer()
             paste()
         }
         pasteButton.frame = CGRect(x: card.minX + 14, y: card.minY + 10, width: card.width - 28, height: 28)
         content.addSubview(pasteButton)
 
-        let bubble = CardButton(title: pasted ? "送到啦 ♪" : "点我贴上 ♪", fill: NSColor(white: 1, alpha: 0.94),
-                                ink: color(colors.ink)) { mascot?.cheer() }
+        let bubble = CardButton(title: pasted ? "已粘贴" : "待粘贴", fill: NSColor(white: 1, alpha: 0.94),
+                                ink: color(colors.ink), size: 11) { mascot?.cheer() }
         bubble.frame = CGRect(x: card.minX + 8, y: card.maxY - 30, width: 66, height: 21)
         content.addSubview(bubble)
 
@@ -225,7 +225,8 @@ private final class CardButton: NSButton {
     private var handler: () -> Void = {}
     private var fill = NSColor.clear
 
-    convenience init(title: String, fill: NSColor, ink: NSColor, action: @escaping () -> Void) {
+    convenience init(title: String, fill: NSColor, ink: NSColor, size: CGFloat = 13,
+                     action: @escaping () -> Void) {
         self.init(frame: .zero)
         handler = action
         self.fill = fill
@@ -234,7 +235,7 @@ private final class CardButton: NSButton {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: title.count == 1 ? 10 : title.hasSuffix("♪") ? 11 : 13, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: title.count == 1 ? 10 : size, weight: .semibold),
             .foregroundColor: ink, .paragraphStyle: style,
         ])
         target = self
@@ -296,6 +297,6 @@ private final class DragImageView: NSView, NSDraggingSource {
         guard operation != [] else { return }
         // Many chat boxes take only the file from a drop; keep the words ready.
         Clipboard.write(png: nil, text: text)
-        Toast.show("已拖入。若缺文字，按 ⌘V 补上", seconds: 3)
+        Toast.show("已拖入 · 文本缺失时按 ⌘V 粘贴", seconds: 3)
     }
 }

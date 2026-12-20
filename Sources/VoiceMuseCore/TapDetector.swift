@@ -27,3 +27,22 @@ public struct TapDetector {
     /// Any key or mouse press while the key is held means it was not a tap.
     public mutating func interrupt() { pressedAt = nil }
 }
+
+/// Two watchers listen for the trigger key and usually both report a press. Pairs their
+/// reports by who sent them, not by event times, which they do not measure alike.
+public struct PressReports {
+    public enum Watcher: Sendable { case monitor, keyTap }
+    private var unpaired: (watcher: Watcher, time: Double)?
+
+    public init() {}
+
+    /// False for the second report of a press already acted on.
+    public mutating func isNewPress(from watcher: Watcher, at time: Double) -> Bool {
+        if let first = unpaired, first.watcher != watcher, time - first.time < 0.5 {
+            unpaired = nil
+            return false
+        }
+        unpaired = (watcher, time)
+        return true
+    }
+}
